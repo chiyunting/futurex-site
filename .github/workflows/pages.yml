@@ -1,0 +1,73 @@
+name: FutureX public data and Pages
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: Collect and validate fresh data before publishing
+        type: boolean
+        default: true
+permissions: {}
+concurrency:
+  group: futurex-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'chiyunting/futurex-site'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check both languages and every ranking file
+        run: node .github/pages-update.mjs check
+      - name: Collect official updates and validate evidence
+        if: github.event_name == 'schedule' || inputs.refresh
+        env:
+          OUT: ${{ runner.temp }}/reference
+          REFERENCE_FILE: ${{ runner.temp }}/reference/reference.json
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          cp sites/futurex/reference.json "$REFERENCE_FILE"
+          node .github/sync-reference.mjs
+          node .github/pages-update.mjs refresh
+          node .github/pages-update.mjs check
+          git add -- index.html en/index.html version.json sites/futurex/reference.json api/futurex
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Publish verified FutureX snapshot'
+            git push origin HEAD:main
+          fi
+      - name: Package the committed public tree only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
+          mkdir "$RUNNER_TEMP/website"
+          git archive HEAD -- . ':(exclude).github' | tar -xf - -C "$RUNNER_TEMP/website"
+          test ! -e "$RUNNER_TEMP/website/.github"
+          test ! -e "$RUNNER_TEMP/website/CNAME"
+          cat version.json api/futurex/summary.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/website
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish the validated snapshot
+        id: deployment
+        uses: actions/deploy-pages@v4
